@@ -1,4 +1,9 @@
+import { toFieldValue } from "../src/answer";
+import { fillField } from "../src/form-filler";
+import { localizeQuestion } from "../src/localize";
+import type { FormField } from "../src/form-scanner";
 import { scanForm } from "../src/form-scanner";
+import { speak, stopSpeaking } from "../src/tts";
 
 export default defineContentScript({
   matches: ["<all_urls>"],
@@ -356,7 +361,7 @@ export default defineContentScript({
             <div class="level-fill"></div>
           </div>
 
-          <button class="scan-button" type="button">Find form fields</button>
+          <button class="scan-button" type="button">Read next field</button>
           <div class="fields" aria-live="polite"></div>
 
           <div class="privacy">
@@ -387,6 +392,34 @@ export default defineContentScript({
     const fieldsElement = shadow.querySelector<HTMLElement>(".fields");
 
     let isRecording = false;
+    let translationActive = false;
+    let fields: FormField[] = [];
+    let activeField: FormField | null = null;
+
+    function selectedLanguage(): string {
+      return languageSelect?.value ?? "bn-IN";
+    }
+
+    function readNextField() {
+      if (!fields.length) fields = scanForm(document);
+
+      if (!fields.length) {
+        if (messageElement) messageElement.textContent = "No form fields found on this page.";
+        return;
+      }
+
+      activeField = fields.shift() ?? null;
+
+      if (!activeField || !messageElement) return;
+
+      const question = localizeQuestion(activeField, selectedLanguage());
+
+      messageElement.textContent = question;
+
+      if (!speak(question, selectedLanguage())) {
+        messageElement.textContent = `${question} (No local voice available.)`;
+      }
+    }
 
     function hideTranscriptEditor() {
       transcriptEditor?.classList.remove("visible");
@@ -415,11 +448,20 @@ export default defineContentScript({
     }
 
     launcher?.addEventListener("click", () => {
+      const opening = !panel?.classList.contains("open");
+
       panel?.classList.toggle("open");
+
+      if (opening) {
+        readNextField();
+      } else {
+        stopSpeaking();
+      }
     });
 
     closeButton?.addEventListener("click", () => {
       panel?.classList.remove("open");
+      stopSpeaking();
 
       if (isRecording) {
         void stopRecording();
@@ -439,9 +481,49 @@ export default defineContentScript({
 
       if (!corrected || !messageElement) return;
 
-      hideTranscriptEditor();
-      messageElement.textContent = `Got it — you said: “${corrected}”`;
+      void completeAnswer(corrected);
     });
+
+    async function completeAnswer(corrected: string) {
+      if (!messageElement) return;
+
+      hideTranscriptEditor();
+      translationActive = true;
+      messageElement.textContent = "Converting your answer to English on this device…";
+
+      try {
+        const response = await chrome.runtime.sendMessage({
+          target: "background",
+          action: "translate",
+          text: corrected,
+          language: selectedLanguage(),
+        });
+
+        if (!response?.success || typeof response.text !== "string") {
+          throw new Error(response?.error ?? "Translation failed.");
+        }
+
+        const value = toFieldValue(response.text, activeField);
+
+        if (!activeField) {
+          messageElement.textContent = `English: ${value}. Read a field first.`;
+          return;
+        }
+
+        const filled = fillField(activeField, value);
+
+        messageElement.textContent = filled
+          ? `Filled “${value}” in ${activeField.label || activeField.name}.`
+          : `English: ${value}. This field could not be filled automatically.`;
+
+        activeField = null;
+        fieldsElement?.classList.remove("visible");
+      } catch (error) {
+        messageElement.textContent = `Could not convert the answer: ${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        translationActive = false;
+      }
+    }
 
     transcriptInput?.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
@@ -451,25 +533,30 @@ export default defineContentScript({
     });
 
     scanButton?.addEventListener("click", () => {
-      if (!fieldsElement) return;
+      if (!fields.length) {
+        fields = scanForm(document);
 
-      const fields = scanForm(document);
+        if (fieldsElement) {
+          fieldsElement.classList.add("visible");
+          fieldsElement.textContent = fields.length
+            ? fields
+                .map(
+                  (field, index) =>
+                    `${index + 1}. ${field.label || field.name || field.type}${field.required ? " (required)" : ""}`,
+                )
+                .join("\n")
+            : "No form fields found on this page.";
+        }
+      }
 
-      fieldsElement.classList.add("visible");
-      fieldsElement.textContent = fields.length
-        ? fields
-            .map(
-              (field, index) =>
-                `${index + 1}. ${field.label || field.name || field.type}${field.required ? " (required)" : ""}`,
-            )
-            .join("\n")
-        : "No form fields found on this page.";
+      readNextField();
     });
 
     async function startRecording() {
       if (!voiceButton || !messageElement) return;
 
       voiceButton.disabled = true;
+      stopSpeaking();
       hideTranscriptEditor();
       messageElement.textContent = "Starting the microphone...";
 
@@ -556,6 +643,20 @@ export default defineContentScript({
         messageElement.textContent = message.audioSizeBytes
           ? `Voice captured (${Math.round(message.audioSizeBytes / 1024)} KB). Transcribing on your device…`
           : "Transcribing on your device…";
+      }
+
+      // Local translation model download and inference in the offscreen page.
+      if (message.action === "translate-progress" && translationActive) {
+        if (message.status === "download") {
+          messageElement.textContent =
+            typeof message.progress === "number"
+              ? `Preparing translation… ${Math.round(message.progress)}%`
+              : "Preparing translation…";
+        } else {
+          messageElement.textContent = "Translating on your device…";
+        }
+
+        return;
       }
 
       // Local model download, then the inference itself.

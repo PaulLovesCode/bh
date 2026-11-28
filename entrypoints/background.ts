@@ -49,6 +49,11 @@ export default defineBackground(() => {
     return sendToOffscreen({ action: "stop-recording" });
   }
 
+  async function translate(tabId: number, text: string, language?: string) {
+    await ensureOffscreenDocument();
+    return sendToOffscreen({ action: "translate", tabId, text, language });
+  }
+
   function openPermissionTab(tabId: number) {
     return chrome.tabs.create({
       url: `${chrome.runtime.getURL("/mic-permission.html")}?tabId=${tabId}`,
@@ -171,6 +176,29 @@ export default defineBackground(() => {
         .then(sendResponse)
         // No offscreen document means nothing is recording.
         .catch(() => sendResponse({ success: true }));
+
+      return true;
+    }
+
+    if (message.action === "translate") {
+      const formTabId = sender.tab?.id;
+
+      if (formTabId == null) {
+        sendResponse({
+          success: false,
+          error: "Could not identify the form tab.",
+        });
+        return;
+      }
+
+      if (typeof message.text !== "string" || !message.text.trim()) {
+        sendResponse({ success: false, error: "No answer to translate." });
+        return;
+      }
+
+      translate(formTabId, message.text, message.language)
+        .then(sendResponse)
+        .catch((error) => sendResponse({ success: false, error: String(error) }));
 
       return true;
     }

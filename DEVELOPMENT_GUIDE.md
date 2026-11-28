@@ -14,11 +14,15 @@ is only the implementation sequence.
 
 ## Current state (when this guide was written)
 
-- Done: extension foundation, floating panel, mic permission + capture,
-  background routing, offscreen recording, Whisper ASR pipeline, transcript
-  correction, and a working form scanner with a visible field list.
-- Pending manual check: dictation accuracy/stability in Chrome (Step 1).
-- Missing: TTS, conversation engine, controlled filling, privacy verification.
+- Done: extension foundation, floating panel with automatic first-field
+  dictation, mic permission + capture, background routing, offscreen recording,
+  Whisper ASR, transcript correction, local-voice TTS, local Indic→English
+  translation in the offscreen page, rule-based field questions/answer parsing,
+  deterministic filling with tests, and a form scanner.
+- Pending manual check: end-to-end Chrome run (dictation, local voices, model
+  downloads, translation quality, fill) on a real form.
+- Missing: website playground, privacy evidence, licensed TTS weights if
+  system voices are unavailable.
 
 ---
 
@@ -31,7 +35,7 @@ is only the implementation sequence.
 3. `npm test` — run the scanner unit tests.
 4. `npm run build` — confirm the MV3 build succeeds.
 5. `npm run dev`, then load `.output/chrome-mv3-dev` as an unpacked extension in Chrome.
-5. Open any simple HTML form page and confirm the launcher appears.
+6. Open any simple HTML form page and confirm the launcher appears.
 
 **Done when:** compile + build pass and the panel opens/closes on a normal page.
 
@@ -67,34 +71,22 @@ states work, and the network check passes.
 
 ---
 
-## Step 2 — Add local text-to-speech
+## Step 2 — Local text-to-speech (implemented)
 
-**Goal:** the assistant can speak its replies. This is where Verba belongs, if
-it becomes available under a license you can ship.
+**Goal:** the assistant speaks each field question locally.
 
-**Prerequisites before writing code:**
+`src/tts.ts` uses only voices the OS reports with `localService === true`. It
+cancels speech when a new question starts or the panel closes. Verba and other
+model-based TTS remain blocked until licensed, locally runnable weights exist;
+no hosted demo is used.
 
-- Obtain licensed, downloadable model files (Verba's four ONNX graphs plus its
-  text-normalization/phoneme assets, or another Indic TTS with clear rights).
-- Confirm the runtime: the repo already bundles `onnxruntime-web` WASM via
-  `wxt.config.ts`, so no new runtime dependency is required for ONNX models.
-- Reject any integration that sends the assistant's text to a hosted demo.
+Still to verify:
 
-**Build order:**
+1. Confirm Bengali, Hindi and English voices exist on the target machine.
+2. Add stop/repeat controls only if the demo needs them.
 
-1. Create `entrypoints/offscreen/tts.ts`: load the model once, expose
-   `speak(text, language) -> Promise<void>`, and support stop/cancel.
-2. In `entrypoints/offscreen/main.ts`, handle `speak` and `stop-speech`
-   messages from the background without blocking recording messages.
-3. In `entrypoints/background.ts`, forward those messages between the form tab
-   and the offscreen document, using the same `source: "offscreen"` routing as ASR.
-4. In `entrypoints/content.ts`, add a Speak/Stop control and call TTS when a
-   new assistant reply appears.
-5. Verify pronunciation in Bengali, Hindi and English by ear. Add stop/repeat
-   controls and make sure playback stops when the panel closes or the tab changes.
-
-**Done when:** replies are spoken locally, stop/repeat work, and the network
-check from Step 1 still passes with TTS running.
+**Done when:** field questions are spoken by local voices and the network check
+from Step 1 still passes with TTS running.
 
 ---
 
@@ -102,15 +94,15 @@ check from Step 1 still passes with TTS running.
 
 **Goal:** understand the current page without any per-site template.
 
-Implemented in `src/form-scanner.ts` and wired to the **Find form fields**
-button in the assistant panel. It extracts type, label, id/name, required flag,
-`aria-describedby` text, select/radio options and `aria-invalid` state. It
-ignores hidden inputs, buttons and general page text. Unit tests live in
-`src/form-scanner.test.ts` and run with `npm test`.
+Implemented in `src/form-scanner.ts` and wired to the **Read next field**
+button; opening the panel also dictates the first field. It extracts type,
+label, id/name, required flag, `aria-describedby` text, select/radio options and
+`aria-invalid` state. It ignores hidden inputs, buttons and general page text.
+Unit tests live in `src/form-scanner.test.ts` and run with `npm test`.
 
 Still to verify:
 
-1. Open three unrelated forms and click **Find form fields** on each.
+1. Open three unrelated forms and click **Read next field** on each.
 2. Confirm the list matches the visible fields and required markers.
 3. Add support for custom controls only if a test page actually needs them.
 
@@ -119,38 +111,38 @@ unrelated page content is read.
 
 ---
 
-## Step 4 — Conversation manager
+## Step 4 — Conversation rules (implemented)
 
 **Goal:** turn field metadata plus the user's answer into the next question.
 
-1. Create `src/conversation.ts`. Keep only the current field, the last answer
-   and a short clarification state in memory.
-2. Start with simple rule-based prompts for common fields. Add a local LLM
-   (e.g. WebLLM) only after the flow is reliable and only if it still runs
-   locally.
-3. Cover: explain field, ask for answer, ask for clarification, confirm
-   important values, handle a correction, repeat the last explanation.
-4. Never invent a value. If information is missing, ask.
+`src/localize.ts` builds Bengali/Hindi/English questions from common field
+labels. `src/answer.ts` strips lead-ins and matches translated prose to
+select/radio options. No WebLLM is used.
 
-**Done when:** the assistant can guide a user through a test form using
-spoken/local replies and simple follow-ups.
+Still to verify:
+
+1. Add translations for field labels that are not in the small dictionary.
+2. Add a repeat-last-question control only if the demo needs it.
+
+**Done when:** the assistant can dictate each test-form field and turn a
+corrected Indic answer into the English value for that field.
 
 ---
 
-## Step 5 — Controlled form filling
+## Step 5 — Controlled form filling (implemented)
 
 **Goal:** write confirmed answers to the page, deterministically.
 
-1. Add a confirmation step in `entrypoints/content.ts` showing the field label
-   and the interpreted answer before anything is written.
-2. Add `src/form-filler.ts`: set the value on the correct control and dispatch
-   the appropriate `input`/`change` events. No model output may touch the DOM
-   directly.
-3. Read the value back after filling and tell the user what was entered.
-4. Add previous/next field navigation, correction of an already-filled field,
-   and a plain-language explanation of validation errors.
-5. Keep final submission behind an explicit user action. Prefer leaving the
-   submit button to the user entirely.
+`src/form-filler.ts` sets the value on the correct control and dispatches
+`input`/`change` events; no model output touches the DOM directly. The user
+confirms the transcript with **Use this text** before any write. The extension
+never submits a form. Tests live in `src/answer.test.ts`.
+
+Still to verify:
+
+1. Read the value back after filling on a real site.
+2. Add previous/next navigation and validation-error explanations only if the
+   demo needs them.
 
 **Done when:** a sample form can be completed field by field with confirmation
 and no silent writes.
@@ -164,7 +156,7 @@ and no silent writes.
 1. Extend the existing `npm test` suite (scanner tests already exist) to cover
    filler and conversation rules. Use Node's built-in test runner; do not add
    another framework.
-2. Repeat the DevTools Network audit with ASR, TTS and filling all active.
+2. Repeat the DevTools Network audit with ASR, translation, TTS and filling all active.
 3. Inspect extension storage and console logs for retained personal data.
 4. Test permission denial, microphone unplug, tab close mid-recording, slow
    devices and low memory.
@@ -197,7 +189,8 @@ this machine because the NumPy dependency is blocked by an application policy.
 
 ## Definition of done for v1
 
-A user can open a normal English/Bengali/Hindi form, choose a language, speak
-an answer, see and correct the transcript, hear the assistant locally, confirm
-the value, and see it filled into the right field — with no personal data sent
-to any external AI service and no automatic submission.
+A user can open a normal English/Bengali/Hindi form, choose a language, hear
+the field dictated locally, speak an answer, see and correct the transcript,
+watch it converted locally to English, confirm the value, and see it filled into
+the right field — with no personal data sent to any external AI service and no
+automatic submission.

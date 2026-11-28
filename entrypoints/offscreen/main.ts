@@ -1,10 +1,12 @@
+import { translateToEnglish } from "../../src/translate";
 import { transcribe } from "./asr";
 
-interface RecordingMessage {
+interface OffscreenMessage {
   target: "offscreen";
-  action: "start-recording" | "stop-recording" | "release-tab";
+  action: "start-recording" | "stop-recording" | "release-tab" | "translate";
   tabId?: number;
   language?: string;
+  text?: string;
 }
 
 interface RecordingResponse {
@@ -12,6 +14,14 @@ interface RecordingResponse {
   error?: string;
   permissionDenied?: boolean;
 }
+
+interface TranslateResponse {
+  success: boolean;
+  text?: string;
+  error?: string;
+}
+
+type OffscreenResponse = RecordingResponse | TranslateResponse;
 
 let mediaStream: MediaStream | null = null;
 let mediaRecorder: MediaRecorder | null = null;
@@ -24,9 +34,9 @@ let transcriptionLanguage: string | undefined;
 
 chrome.runtime.onMessage.addListener(
   (
-    message: RecordingMessage,
+    message: OffscreenMessage,
     _sender: chrome.runtime.MessageSender,
-    sendResponse: (response: RecordingResponse) => void,
+    sendResponse: (response: OffscreenResponse) => void,
   ) => {
     if (message.target !== "offscreen") return;
 
@@ -39,6 +49,46 @@ chrome.runtime.onMessage.addListener(
       transcribeOnStop = true;
       transcriptionLanguage = message.language;
       stopRecording().then(sendResponse);
+      return true;
+    }
+
+    if (message.action === "translate") {
+      const text = message.text?.trim();
+
+      if (!text) {
+        sendResponse({ success: false, error: "No answer to translate." });
+        return;
+      }
+
+      void (async () => {
+        try {
+          const translated = await translateToEnglish(
+            text,
+            message.language,
+            (progress) => {
+              if (typeof message.tabId !== "number" || !Number.isSafeInteger(message.tabId)) return;
+
+              void chrome.runtime.sendMessage({
+                source: "offscreen",
+                action: "translate-progress",
+                tabId: message.tabId,
+                status: progress.status,
+                progress: progress.status === "download" ? progress.progress : undefined,
+              }).catch(() => {
+                // The form tab may have been closed.
+              });
+            },
+          );
+
+          sendResponse({ success: true, text: translated });
+        } catch (error) {
+          sendResponse({
+            success: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      })();
+
       return true;
     }
 
