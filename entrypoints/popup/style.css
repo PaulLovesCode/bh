@@ -1,0 +1,28 @@
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  width: 360px;
+  min-width: 360px;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  width: 360px;
+  min-width: 360px;
+  margin: 0;
+  padding: 0;
+  background: #faf9f6;
+}
+
+button {
+  font: inherit;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
